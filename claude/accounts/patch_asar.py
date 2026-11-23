@@ -11,7 +11,11 @@ With a second argument, the copy also keeps its Code-tab chat records in that
 folder (the main app's claude-code-sessions/<account>/<org>). Claude 5.11+
 refuses a symlinked chat folder (O_NOFOLLOW), so share.sh's symlinks no longer work.
 
-Usage: patch_asar.py "/Applications/Claude Account 2.app" [shared chat folder]   (then re-sign the app)
+With --api (the "Claude API" app, third-party mode), the copy also stops writing its
+profile-origin marker: with a shared chat folder it would land in the main app's
+account folder, where the main app's profile import reads it.
+
+Usage: patch_asar.py "/Applications/Claude Account 2.app" [shared chat folder] [--api]   (then re-sign the app)
 Patches Resources/app.asar, Info.plist ElectronAsarIntegrity and the integrity digest
 embedded in Electron Framework (Electron 45+). Safe to re-run.
 """
@@ -22,6 +26,8 @@ SCRATCH = (b'function UX(){return(0,n.join)(u.app.getPath("userData"),Waa)}',
 STORE_OLD = (b'getStorageDir(){return!this.currentAccountId||!this.currentOrgId?null:'
              b'(0,Z.join)(this.userDataPath,this.baseDir,this.currentAccountId,this.currentOrgId)}')
 STORE_MARK = b'this.baseDir==="claude-code-sessions"?'
+ORIGIN = (b'function h(e){if(!t.GOt(e))return;let n={mode:t.$tt()?"hybrid":"local"',
+          b'function h(e){return;if(!t.GOt(e))return;let n={mode:t.$tt()?"hybrid":"local"')
 
 
 def store_patch(folder):
@@ -37,10 +43,12 @@ def walk(node):
             yield entry
 
 
-def main(app, shared=None):
+def main(app, shared=None, api=None):
     patch(app, *SCRATCH, SCRATCH[1])
     if shared:
         patch(app, *store_patch(shared))
+    if api == "--api":
+        patch(app, *ORIGIN, ORIGIN[1])
 
 
 def patch(app, OLD, NEW, done):
@@ -117,4 +125,4 @@ def update_framework_digest(app, integrity):
 
 
 if __name__ == "__main__":
-    main(*sys.argv[1:3])
+    main(*sys.argv[1:4])
