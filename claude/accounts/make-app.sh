@@ -21,7 +21,8 @@ $PB -c "Set :CFBundleDisplayName $NAME" "$TMP/Contents/Info.plist" 2>/dev/null \
   || $PB -c "Add :CFBundleDisplayName string $NAME" "$TMP/Contents/Info.plist"
 # CFBundleName stays "Claude": Electron finds "Claude Helper.app" by it.
 # Use main's scratch-workspaces and Code-tab chat folder so every app shows the same chats.
-python3 "$DIR/patch_asar.py" "$TMP" "$("$DIR/shared-folder.sh")"
+# SHARE=0 (make-api-app.sh) keeps the app's own chats instead.
+[ "${SHARE:-1}" = 0 ] || python3 "$DIR/patch_asar.py" "$TMP" "$("$DIR/shared-folder.sh")"
 codesign --force --deep --sign - "$TMP" >/dev/null 2>&1
 codesign --verify --deep --strict "$TMP"
 mv "$TMP" "$FINAL"
