@@ -233,8 +233,17 @@ final class Fetcher {
         }
         var headers = ["User-Agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7)"]
         headers["ChatGPT-Account-ID"] = tokens["account_id"] as? String
-        let data = try request("https://chatgpt.com/backend-api/wham/usage", token: token, headers: headers)
-        return try codexUsage(data)
+        do {
+            return try codexUsage(request("https://chatgpt.com/backend-api/wham/usage", token: token, headers: headers))
+        } catch BarError.http(let code) where code == 401 || code == 403 {
+            throw BarError.unavailable("Codex sign-in expired. Open Codex and sign in again.")
+        } catch BarError.http(let code) {
+            throw BarError.unavailable("Codex returned HTTP \(code)")
+        }
+    }
+    static var codexAuthChanged: Date? {
+        let path = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(".codex/auth.json").path
+        return (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date
     }
     static func codexUsage(_ data: Data) throws -> (Usage, Profile) {
         guard let json = try JSONSerialization.jsonObject(with: data) as? [String: Any],
@@ -351,6 +360,7 @@ struct AccountState {
     var error: String?
     var failures = 0
     var nextRefresh = Date.distantPast   // earliest next request (schedule or backoff)
+    var failedAt: Date?                  // last failed request
     var stale: Bool { error != nil || (updated.map { Date().timeIntervalSince($0) > 900 } ?? true) }
     /// Lower of the two limits: how much this account can still do.
     var headroom: Int? { [usage?.five_hour?.remaining, usage?.seven_day?.remaining].compactMap { $0 }.min() }
@@ -668,6 +678,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             // Manual refresh skips the schedule, never the backoff after an error (e.g. HTTP 429),
             // and never asks again within 10 seconds.
             if manual { return state.error == nil ? (state.updated.map { now.timeIntervalSince($0) > 10 } ?? true) : now >= state.nextRefresh }
+            // Codex signed in again (or switched account) after a failure: retry now, not after the backoff.
+            if Accounts.all[index].type == "codex", let failed = state.failedAt, state.error != nil,
+               let changed = Fetcher.codexAuthChanged, changed > failed { return true }
             return now >= state.nextRefresh
         }
         guard !due.isEmpty else { return }
@@ -691,7 +704,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
                         UserDefaults.standard.set(state.updated, forKey: "updated." + key)
                         if let plan = plan { state.plan = plan; UserDefaults.standard.set(plan, forKey: "plan." + key) }
                     case .failure(let error):
-                        state.error = error.localizedDescription; state.failures += 1
+                        state.error = error.localizedDescription; state.failures += 1; state.failedAt = Date()
                         state.nextRefresh = Date().addingTimeInterval(min(1800, 60 * pow(2, Double(min(state.failures - 1, 5)))))
                     }
                     self.model.states[index] = state
