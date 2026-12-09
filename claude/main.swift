@@ -379,13 +379,22 @@ final class Model: ObservableObject {
     @Published var selected = min(max(UserDefaults.standard.integer(forKey: "account"), 0), Accounts.all.count - 1)
     @Published var fetching = false
     @Published var now = Date()
+    @Published var editing = false   // panel shows the show/hide list instead of the cards
+    /// Accounts hidden from the panel (by storage key); the menu bar account always shows.
+    @Published var hidden = Set(UserDefaults.standard.stringArray(forKey: "hidden") ?? []) {
+        didSet { UserDefaults.standard.set(Array(hidden), forKey: "hidden") }
+    }
+    func visible(_ index: Int) -> Bool { index == selected || !hidden.contains(Accounts.all[index].key) }
+    func setVisible(_ index: Int, _ on: Bool) {
+        if on { hidden.remove(Accounts.all[index].key) } else { hidden.insert(Accounts.all[index].key) }
+    }
     var select: (Int) -> Void = { _ in }
     var refresh: () -> Void = {}
     /// Claude account with the most limit left; nil when nothing is known.
-    var best: Int? { Model.best(states, Accounts.all) }
+    var best: Int? { Model.best(states, Accounts.all, shown: visible) }
     /// Claude account with the most limit left; nil when nothing is known.
-    static func best(_ states: [AccountState], _ accounts: [Account]) -> Int? {
-        accounts.indices.filter { accounts[$0].isClaude && (states[$0].headroom ?? 0) > 0 && states[$0].error == nil }
+    static func best(_ states: [AccountState], _ accounts: [Account], shown: (Int) -> Bool = { _ in true }) -> Int? {
+        accounts.indices.filter { shown($0) && accounts[$0].isClaude && (states[$0].headroom ?? 0) > 0 && states[$0].error == nil }
             .max { (states[$0].headroom ?? 0, -$0) < (states[$1].headroom ?? 0, -$1) }
     }
 }
@@ -580,14 +589,21 @@ struct Tag: View {
 
 struct Panel: View {
     @ObservedObject var model: Model
+    var claude: [Int] { Accounts.all.indices.filter { Accounts.all[$0].isClaude && model.visible($0) } }
+    var others: [Int] { Accounts.all.indices.filter { !Accounts.all[$0].isClaude && model.visible($0) } }
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(alignment: .center) {
                 VStack(alignment: .leading, spacing: 1) {
                     Text("AI Usage").font(.system(size: 15, weight: .bold))
-                    Text("Click an account to show it in the menu bar").font(.system(size: 11)).foregroundColor(.secondary)
+                    Text(model.editing ? "Turn off accounts you don't use" : "Click an account to show it in the menu bar").font(.system(size: 11)).foregroundColor(.secondary)
                 }
                 Spacer()
+                Button { model.editing.toggle() } label: {
+                    Image(systemName: model.editing ? "checkmark" : "gearshape").font(.system(size: 13, weight: .semibold))
+                }
+                .buttonStyle(.borderless)
+                .help(model.editing ? "Done" : "Show or hide accounts")
                 Button { model.refresh() } label: {
                     Image(systemName: "arrow.clockwise").font(.system(size: 13, weight: .semibold))
                         .rotationEffect(.degrees(model.fetching ? 360 : 0))
@@ -596,26 +612,42 @@ struct Panel: View {
                 .buttonStyle(.borderless)
                 .help("Refresh now")
             }
-            if Accounts.all.contains(where: { $0.isClaude }) { Section(title: "CLAUDE") }
-            ForEach(Accounts.all.indices.filter { Accounts.all[$0].isClaude }, id: \.self) { AccountCard(index: $0, model: model) }
-            if let best = model.best {
-                HStack(spacing: 8) {
-                    Image(systemName: "sparkles").foregroundColor(Look.color(best))
-                    Text("Most left: ").font(.system(size: 11)).foregroundColor(.secondary)
-                        + Text(Accounts.all[best].name).font(.system(size: 11, weight: .semibold))
-                        + Text(" · \(model.states[best].headroom ?? 0)%").font(.system(size: 11)).foregroundColor(.secondary)
-                    Spacer()
-                    if best != model.selected { Button("Use") { model.select(best) }.controlSize(.small) }
+            if model.editing {
+                Section(title: "SHOW IN PANEL")
+                ForEach(Accounts.all.indices, id: \.self) { index in
+                    HStack {
+                        Circle().fill(Look.color(index)).frame(width: 8, height: 8)
+                        Text(Accounts.all[index].name).font(.system(size: 12))
+                        Spacer()
+                        Toggle("", isOn: Binding(get: { model.visible(index) }, set: { model.setVisible(index, $0) }))
+                            .labelsHidden().toggleStyle(.switch).controlSize(.small)
+                            .disabled(index == model.selected)
+                    }
+                    .padding(.horizontal, 4)
                 }
-                .padding(.horizontal, 4)
-            }
-            if Accounts.all.contains(where: { !$0.isClaude }) {
-                if Accounts.all.contains(where: { $0.isClaude }) {
-                    Rectangle().fill(Color.primary.opacity(0.12)).frame(height: 1).padding(.vertical, 2)
+                Text("The menu bar account always shows.").font(.system(size: 11)).foregroundColor(.secondary).padding(.horizontal, 4)
+            } else {
+                if claude.isEmpty == false { Section(title: "CLAUDE") }
+                ForEach(claude, id: \.self) { AccountCard(index: $0, model: model) }
+                if let best = model.best {
+                    HStack(spacing: 8) {
+                        Image(systemName: "sparkles").foregroundColor(Look.color(best))
+                        Text("Most left: ").font(.system(size: 11)).foregroundColor(.secondary)
+                            + Text(Accounts.all[best].name).font(.system(size: 11, weight: .semibold))
+                            + Text(" · \(model.states[best].headroom ?? 0)%").font(.system(size: 11)).foregroundColor(.secondary)
+                        Spacer()
+                        if best != model.selected { Button("Use") { model.select(best) }.controlSize(.small) }
+                    }
+                    .padding(.horizontal, 4)
                 }
-                Section(title: Accounts.all.filter { !$0.isClaude }.map { $0.name.uppercased() }.joined(separator: " · "))
+                if others.isEmpty == false {
+                    if claude.isEmpty == false {
+                        Rectangle().fill(Color.primary.opacity(0.12)).frame(height: 1).padding(.vertical, 2)
+                    }
+                    Section(title: others.map { Accounts.all[$0].name.uppercased() }.joined(separator: " · "))
+                }
+                ForEach(others, id: \.self) { AccountCard(index: $0, model: model) }
             }
-            ForEach(Accounts.all.indices.filter { !Accounts.all[$0].isClaude }, id: \.self) { AccountCard(index: $0, model: model) }
             Divider().padding(.top, 2)
             HStack {
                 Button { NSWorkspace.shared.open(URL(string: "https://claude.ai/settings/usage")!) } label: {
@@ -656,7 +688,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         status.button?.target = self
         status.button?.action = #selector(clicked)
         model.select = { [weak self] in self?.switchTo($0) }
-        model.refresh = { [weak self] in self?.refresh(Array(Accounts.all.indices), manual: true) }
+        model.refresh = { [weak self] in guard let self = self else { return }
+            self.refresh(Accounts.all.indices.filter { self.model.visible($0) }, manual: true) }
         popover = makePopover()
         render()
         refresh([account])
@@ -737,7 +770,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         if popover.isShown { popover.performClose(nil); return }
         model.now = Date()
         // Opening the panel is the only time accounts not in the menu bar are checked.
-        refresh(Array(Accounts.all.indices))
+        refresh(Accounts.all.indices.filter { model.visible($0) })
         NSApp.activate(ignoringOtherApps: true)
         popover.contentSize = popover.contentViewController?.view.fittingSize ?? popover.contentSize
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
@@ -810,6 +843,7 @@ if CommandLine.arguments.contains("--self-test") {
     precondition(Model.best(states, config) == 1)
     states[1].error = "x"
     precondition(Model.best(states, config) == 0)
+    precondition(Model.best(states, config, shown: { $0 != 0 }) == nil)   // hidden accounts never win
     print("PASS: bar art, percentages, reset timestamps, label, stale state, bounds, plan, Codex parse, reset text, accounts, best account")
 } else if let index = CommandLine.arguments.firstIndex(of: "--render"), index + 1 < CommandLine.arguments.count {
     // Preview the menu bar art as a PNG (no network): --render out.png
