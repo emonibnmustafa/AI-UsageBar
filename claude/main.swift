@@ -102,7 +102,9 @@ enum Accounts {
 }
 
 enum Credentials {
-    static func token(folder: String = "Claude") throws -> String {
+    /// Usable tokens for the profile, longest-lived first. One sign-in can hold tokens for several
+    /// organizations; some orgs refuse OAuth (403), so callers try them in order.
+    static func tokens(folder: String = "Claude") throws -> [String] {
         // Read Claude's existing encrypted cache; never persist or print tokens.
         let configURL = FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Application Support/\(folder)/config.json")
@@ -168,12 +170,13 @@ enum Credentials {
                 candidates.append((0, expiration, token))
             }
         }
-        guard let candidate = candidates.sorted(by: {
+        let sorted = candidates.sorted(by: {
             $0.priority == $1.priority ? $0.expiration > $1.expiration : $0.priority < $1.priority
-        }).first else {
+        }).map { $0.token }
+        guard !sorted.isEmpty else {
             throw BarError.unavailable("Open Claude to refresh your sign-in, then choose Refresh Now.")
         }
-        return candidate.token
+        return Array(NSOrderedSet(array: sorted)) as! [String]
     }
 }
 
@@ -207,9 +210,23 @@ final class Fetcher {
         }
         return try result.get()
     }
+    /// Last token that worked per profile, tried first next time.
+    private static var working: [String: String] = [:]
     static func claude(_ endpoint: String, folder: String) throws -> Data {
-        try request("https://api.anthropic.com/api/oauth/\(endpoint)", token: Credentials.token(folder: folder),
-                    headers: ["anthropic-beta": "oauth-2025-04-20"])
+        var tokens = try Credentials.tokens(folder: folder)
+        if let last = working[folder], let at = tokens.firstIndex(of: last) { tokens.insert(tokens.remove(at: at), at: 0) }
+        var lastError: Error = BarError.http(403)
+        for token in tokens {
+            do {
+                let data = try request("https://api.anthropic.com/api/oauth/\(endpoint)", token: token,
+                                       headers: ["anthropic-beta": "oauth-2025-04-20"])
+                working[folder] = token
+                return data
+            } catch BarError.http(let code) where code == 401 || code == 403 {
+                lastError = BarError.http(code)   // this org refuses OAuth or the token was revoked: try the next
+            }
+        }
+        throw lastError
     }
     static func fetch(folder: String = "Claude") throws -> Usage {
         let usage = try JSONDecoder().decode(Usage.self, from: claude("usage", folder: folder))
